@@ -3,6 +3,7 @@ package com.joshlong.mogul.jobrunr;
 import org.jobrunr.jobs.lambdas.JobRequest;
 import org.jobrunr.jobs.lambdas.JobRequestHandler;
 import org.jobrunr.jobs.mappers.JobMapper;
+import org.jobrunr.jobs.states.StateName;
 import org.jobrunr.storage.StorageProviderUtils.DatabaseOptions;
 import org.jobrunr.storage.sql.common.JobTable;
 import org.jobrunr.storage.sql.postgres.PostgresStorageProvider;
@@ -27,6 +28,8 @@ class SignatureFilteringStorageProvider extends PostgresStorageProvider {
 
 	private final String selectJobsToProcessStatement;
 
+	private final Set<String> jobSignatures;
+
 	private JobMapper jobMapper;
 
 	private final Logger log = LoggerFactory.getLogger(getClass());
@@ -35,7 +38,8 @@ class SignatureFilteringStorageProvider extends PostgresStorageProvider {
 			Collection<JobRequestHandler<?>> handlers) {
 		super(dataSource, tablePrefix, databaseOptions);
 		Assert.notEmpty(handlers, "there must be at least one job request handler.");
-		var jobSignatures = jobSignatures(handlers) //
+		this.jobSignatures = Set.copyOf(this.jobSignatures(handlers));
+		var jobSignatures = this.jobSignatures //
 			.stream() //
 			.map(s -> "'" + s + "'") //
 			.collect(joining(" , "));
@@ -80,6 +84,21 @@ class SignatureFilteringStorageProvider extends PostgresStorageProvider {
 	private void validate(@NonNull Class<?> target, @NonNull Class<?> assignableFrom) {
 		Assert.state(target.isAssignableFrom(assignableFrom),
 				() -> assignableFrom.getName() + " is not an instance of  " + target.getName());
+	}
+
+	/**
+	 * JobRunr asks for these when it checks that the jobs waiting in the database still
+	 * exist in the code: once as each node starts, and again for the dashboard's problems
+	 * view. The tables are shared, so without this, a node would report every other
+	 * service's scheduled jobs as missing, since their classes are not on its classpath.
+	 * The cost is that a job whose handler was deleted outright is no longer reported by
+	 * any node, because no node claims it.
+	 */
+	@Override
+	public Set<String> getDistinctJobSignatures(StateName... states) {
+		var signatures = new HashSet<>(super.getDistinctJobSignatures(states));
+		signatures.retainAll(this.jobSignatures);
+		return signatures;
 	}
 
 	@Override
