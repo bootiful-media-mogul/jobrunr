@@ -5,20 +5,47 @@ env:
   GH_USER: ${{ github.actor }}
 
 on:
+  workflow_dispatch:
   push:
     branches: [ main ]
 
+permissions:
+  contents: write
+
 jobs:
   build-and-deploy:
-    name: Build Container
+    name: Release
     runs-on: ubuntu-latest
     steps:
 
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v7
 
       - uses: bootiful-media-mogul/github-actions-setup-jvm-build-env@main
         with:
           gh_token: ${{ env.GH_TOKEN }}
           gh_user: ${{ env.GH_USER }}
 
-      - run: mvn deploy
+      # every push is a release: GitHub Packages never lets a release version be replaced,
+      # so an app pinned to 1.0.N always gets exactly the 1.0.N it was built and tested with.
+      - id: version
+        run: echo "version=1.0.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+      - run: ./mvnw --batch-mode --no-transfer-progress deploy -Drevision=${{ steps.version.outputs.version }}
+
+      - env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          git tag "v${VERSION}"
+          git push origin "v${VERSION}"
+
+      # the pipeline repository pins the new version in versions.properties, then rebuilds the apps that use it.
+      - env:
+          VERSION: ${{ steps.version.outputs.version }}
+          LIBRARY: ${{ github.event.repository.name }}
+        run: |
+          set -euo pipefail
+          gh api repos/bootiful-media-mogul/pipeline/dispatches \
+            -f event_type=library-released \
+            -f "client_payload[library]=${LIBRARY}" \
+            -f "client_payload[version]=${VERSION}"
